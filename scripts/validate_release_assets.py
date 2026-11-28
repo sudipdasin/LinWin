@@ -40,9 +40,13 @@ def expected_assets(tag: str) -> set[str]:
 
 def parse_release(data: Any, tag: str) -> dict[str, Any]:
     if isinstance(data, list):
+        if any(not isinstance(release, dict) for release in data):
+            raise ValueError("Release list contains an entry that is not an object")
         matches = [release for release in data if release.get("tag_name") == tag]
         if not matches:
             raise ValueError(f"Release {tag} is missing from the supplied release list")
+        if len(matches) > 1:
+            raise ValueError(f"Release list contains multiple entries for tag {tag}")
         return matches[0]
     if isinstance(data, dict) and data.get("tag_name") == tag:
         return data
@@ -57,9 +61,15 @@ def validate_release(release: dict[str, Any], tag: str) -> list[str]:
 
     by_name: dict[str, dict[str, Any]] = {}
     for asset in assets:
+        if not isinstance(asset, dict):
+            errors.append("Release contains an asset entry that is not an object")
+            continue
         name = asset.get("name")
         if not isinstance(name, str):
             errors.append("Release contains an asset with no filename")
+            continue
+        if name in by_name:
+            errors.append(f"Release contains duplicate asset filename: {name}")
             continue
         by_name[name] = asset
 
@@ -101,6 +111,16 @@ def read_package_version(deb_path: Path) -> str:
     return result.stdout.strip()
 
 
+def has_dependency(depends: str, package: str) -> bool:
+    """Match a package token in Debian dependency clauses, including alternatives."""
+    for clause in depends.split(","):
+        for alternative in clause.split("|"):
+            token = alternative.strip().split("(", 1)[0].strip()
+            if token == package or token.startswith(f"{package}:"):
+                return True
+    return False
+
+
 def expected_deb_version(tag: str) -> str:
     match = re.fullmatch(r"v?(\d+\.\d+\.\d+)-beta\.(\d+)", tag)
     if not match:
@@ -119,8 +139,10 @@ def validate_deb(deb_path: Path, target: str, depends: str) -> list[str]:
             errors.append(
                 f"{deb_path}: Ubuntu/Mint package requires Qt {core.group(1)}; Mint 22.3 / Ubuntu 24.04 provides Qt 6.4.2"
             )
-        if "libqt6gui6t64" not in normalized or "libqt6widgets6t64" not in normalized:
+        if not has_dependency(normalized, "libqt6gui6t64") or not has_dependency(normalized, "libqt6widgets6t64"):
             errors.append(f"{deb_path}: Ubuntu/Mint package must depend on the *t64 Qt GUI and Widgets libraries")
+        if not has_dependency(normalized, "libqt6concurrent6t64"):
+            errors.append(f"{deb_path}: Ubuntu/Mint package needs libqt6concurrent6t64")
         if re.search(r"libstdc\+\+6\s*\(>=\s*14\)", normalized):
             errors.append(f"{deb_path}: Ubuntu/Mint package must not require Debian 13's libstdc++ 14")
     elif target == "debian":
@@ -131,10 +153,12 @@ def validate_deb(deb_path: Path, target: str, depends: str) -> list[str]:
             errors.append(
                 f"{deb_path}: Debian 13 package requires Qt {core.group(1)}; expected at least 6.8.2"
             )
-        if "libqt6gui6t64" in normalized or "libqt6widgets6t64" in normalized:
+        if has_dependency(normalized, "libqt6gui6t64") or has_dependency(normalized, "libqt6widgets6t64"):
             errors.append(f"{deb_path}: Debian 13 package must use libqt6gui6 and libqt6widgets6")
-        if "libqt6gui6" not in normalized or "libqt6widgets6" not in normalized:
+        if not has_dependency(normalized, "libqt6gui6") or not has_dependency(normalized, "libqt6widgets6"):
             errors.append(f"{deb_path}: Debian 13 package must depend on libqt6gui6 and libqt6widgets6")
+        if not has_dependency(normalized, "libqt6concurrent6"):
+            errors.append(f"{deb_path}: Debian 13 package needs libqt6concurrent6")
         stdcxx = re.search(r"libstdc\+\+6\s*\(>=\s*([0-9]+)\)", normalized)
         if not stdcxx or int(stdcxx.group(1)) < 14:
             errors.append(f"{deb_path}: Debian 13 package must require libstdc++6 >= 14")

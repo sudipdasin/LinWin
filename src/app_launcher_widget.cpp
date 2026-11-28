@@ -66,6 +66,12 @@ QIcon appIcon(GAppInfo *appInfo)
 }
 
 AppLauncherWidget::AppLauncherWidget(QWidget *parent)
+    : AppLauncherWidget(QHash<QString, GAppInfo *>{}, parent)
+{
+}
+
+AppLauncherWidget::AppLauncherWidget(const QHash<QString, GAppInfo *> &registeredApplications,
+                                     QWidget *parent)
     : QWidget(parent)
 {
     auto *layout = new QVBoxLayout(this);
@@ -83,6 +89,26 @@ AppLauncherWidget::AppLauncherWidget(QWidget *parent)
     searchField_->setObjectName(QStringLiteral("applicationSearch"));
     searchField_->setPlaceholderText(tr("Search apps by name or description"));
     searchField_->setClearButtonEnabled(true);
+
+    pinnedHeading_ = new QLabel(tr("Pinned"), this);
+    pinnedHeading_->setObjectName(QStringLiteral("pinnedAppsHeading"));
+    pinnedList_ = new QListWidget(this);
+    pinnedList_->setObjectName(QStringLiteral("pinnedApplications"));
+    pinnedList_->setSelectionMode(QAbstractItemView::SingleSelection);
+    pinnedList_->setUniformItemSizes(true);
+    pinnedList_->setViewMode(QListView::IconMode);
+    pinnedList_->setFlow(QListView::LeftToRight);
+    pinnedList_->setWrapping(true);
+    pinnedList_->setResizeMode(QListView::Adjust);
+    pinnedList_->setMovement(QListView::Static);
+    pinnedList_->setGridSize(QSize(100, 82));
+    pinnedList_->setIconSize(QSize(36, 36));
+    pinnedList_->setWordWrap(true);
+    pinnedList_->setSpacing(2);
+    pinnedList_->setMaximumHeight(172);
+
+    allAppsHeading_ = new QLabel(tr("All apps"), this);
+    allAppsHeading_->setObjectName(QStringLiteral("allAppsHeading"));
 
     applicationList_ = new QListWidget(this);
     applicationList_->setObjectName(QStringLiteral("applicationList"));
@@ -102,6 +128,7 @@ AppLauncherWidget::AppLauncherWidget(QWidget *parent)
     auto *openButton = new QPushButton(tr("Open"), this);
     pinButton_ = new QPushButton(tr("Pin"), this);
     openButton->setObjectName(QStringLiteral("primaryAction"));
+    pinButton_->setObjectName(QStringLiteral("pinApplicationButton"));
     actions->addWidget(openButton);
     actions->addWidget(pinButton_);
     actions->addStretch();
@@ -113,13 +140,24 @@ AppLauncherWidget::AppLauncherWidget(QWidget *parent)
     layout->addWidget(title);
     layout->addWidget(description);
     layout->addWidget(searchField_);
+    layout->addWidget(pinnedHeading_);
+    layout->addWidget(pinnedList_);
+    layout->addWidget(allAppsHeading_);
     layout->addWidget(applicationList_, 1);
     layout->addLayout(actions);
     layout->addWidget(statusLabel_);
 
     QSettings settings;
     pinnedApplicationIds_ = settings.value(kPinnedAppsSetting).toStringList();
-    loadApplications();
+    if (registeredApplications.isEmpty()) {
+        loadApplications();
+    } else {
+        for (auto it = registeredApplications.cbegin(); it != registeredApplications.cend(); ++it) {
+            if (!it.key().isEmpty() && it.value() != nullptr) {
+                applications_.insert(it.key(), G_APP_INFO(g_object_ref(it.value())));
+            }
+        }
+    }
     refreshList();
 
     connect(searchField_, &QLineEdit::textChanged,
@@ -130,11 +168,25 @@ AppLauncherWidget::AppLauncherWidget(QWidget *parent)
             this, &AppLauncherWidget::togglePinnedApplication);
     connect(applicationList_, &QListWidget::itemActivated,
             this, [this](QListWidgetItem *) { launchSelectedApplication(); });
+    connect(pinnedList_, &QListWidget::itemActivated,
+            this, [this](QListWidgetItem *) { launchSelectedApplication(); });
     connect(applicationList_, &QListWidget::currentRowChanged,
-            this, [this](int) { updatePinButton(); });
+            this, [this](int row) {
+                if (row >= 0) {
+                    pinnedList_->setCurrentRow(-1);
+                }
+                updatePinButton();
+            });
+    connect(pinnedList_, &QListWidget::currentRowChanged,
+            this, [this](int row) {
+                if (row >= 0) {
+                    applicationList_->setCurrentRow(-1);
+                }
+                updatePinButton();
+            });
     connect(searchField_, &QLineEdit::returnPressed,
             this, [this]() {
-                if (applicationList_->currentItem() == nullptr) {
+                if (selectedApplicationItem() == nullptr) {
                     for (int row = 0; row < applicationList_->count(); ++row) {
                         if (!applicationList_->item(row)->isHidden()) {
                             applicationList_->setCurrentRow(row);
@@ -182,26 +234,21 @@ void AppLauncherWidget::loadApplications()
 void AppLauncherWidget::refreshList()
 {
     applicationList_->clear();
+    pinnedList_->clear();
+
     QStringList ids = applications_.keys();
     QCollator collator;
     std::sort(ids.begin(), ids.end(), [this, &collator](const QString &left, const QString &right) {
-        const bool leftPinned = pinnedApplicationIds_.contains(left);
-        const bool rightPinned = pinnedApplicationIds_.contains(right);
-        if (leftPinned != rightPinned) {
-            return leftPinned;
-        }
         return collator.compare(appName(applications_.value(left)), appName(applications_.value(right))) < 0;
     });
 
     for (const QString &id : ids) {
-        GAppInfo *appInfo = applications_.value(id);
-        auto *item = new QListWidgetItem(appIcon(appInfo), appName(appInfo), applicationList_);
-        item->setData(Qt::UserRole, id);
-        const QString description = appDescription(appInfo);
-        const bool pinned = pinnedApplicationIds_.contains(id);
-        const QString detail = description.isEmpty() ? appName(appInfo) : description;
-        item->setToolTip(pinned ? tr("Pinned · %1").arg(detail) : detail);
-        item->setData(Qt::UserRole + 1, pinned);
+        appendApplicationItem(applicationList_, id, pinnedApplicationIds_.contains(id));
+    }
+    for (const QString &id : pinnedApplicationIds_) {
+        if (applications_.contains(id)) {
+            appendApplicationItem(pinnedList_, id, true);
+        }
     }
 
     filterApplications(searchField_->text());
@@ -217,6 +264,12 @@ void AppLauncherWidget::refreshList()
 void AppLauncherWidget::filterApplications(const QString &query)
 {
     const QString needle = query.trimmed();
+    const bool searching = !needle.isEmpty();
+    const bool hasPinnedApps = pinnedList_->count() > 0;
+    pinnedHeading_->setVisible(!searching && hasPinnedApps);
+    pinnedList_->setVisible(!searching && hasPinnedApps);
+    allAppsHeading_->setText(searching ? tr("Search results") : tr("All apps"));
+
     int visibleCount = 0;
     for (int row = 0; row < applicationList_->count(); ++row) {
         auto *item = applicationList_->item(row);
@@ -231,6 +284,9 @@ void AppLauncherWidget::filterApplications(const QString &query)
     if (applicationList_->currentItem() != nullptr && applicationList_->currentItem()->isHidden()) {
         applicationList_->setCurrentRow(-1);
     }
+    if (searching && pinnedList_->currentItem() != nullptr) {
+        pinnedList_->setCurrentRow(-1);
+    }
 
     if (!needle.isEmpty() && visibleCount == 0) {
         statusLabel_->setText(tr("No apps match “%1”. Check the spelling or clear the search.").arg(needle));
@@ -242,7 +298,7 @@ void AppLauncherWidget::filterApplications(const QString &query)
 
 void AppLauncherWidget::launchSelectedApplication()
 {
-    QListWidgetItem *item = applicationList_->currentItem();
+    QListWidgetItem *item = selectedApplicationItem();
     if (item == nullptr) {
         statusLabel_->setText(tr("Select an app to open."));
         return;
@@ -275,7 +331,7 @@ void AppLauncherWidget::launchSelectedApplication()
 
 void AppLauncherWidget::togglePinnedApplication()
 {
-    QListWidgetItem *item = applicationList_->currentItem();
+    QListWidgetItem *item = selectedApplicationItem();
     if (item == nullptr) {
         statusLabel_->setText(tr("Select an app to pin or unpin."));
         return;
@@ -290,19 +346,13 @@ void AppLauncherWidget::togglePinnedApplication()
     }
     savePinnedApplications();
     refreshList();
-    statusLabel_->setText(wasPinned ? tr("Removed from pinned apps.") : tr("Pinned app to the top of the list."));
-
-    for (int row = 0; row < applicationList_->count(); ++row) {
-        if (applicationList_->item(row)->data(Qt::UserRole).toString() == id) {
-            applicationList_->setCurrentRow(row);
-            break;
-        }
-    }
+    statusLabel_->setText(wasPinned ? tr("Removed from Pinned apps.") : tr("Pinned app to Start."));
+    selectApplication(id);
 }
 
 void AppLauncherWidget::updatePinButton()
 {
-    const QListWidgetItem *item = applicationList_->currentItem();
+    const QListWidgetItem *item = selectedApplicationItem();
     const bool pinned = item != nullptr && pinnedApplicationIds_.contains(item->data(Qt::UserRole).toString());
     pinButton_->setText(pinned ? tr("Unpin") : tr("Pin"));
     pinButton_->setEnabled(item != nullptr);
@@ -312,4 +362,39 @@ void AppLauncherWidget::savePinnedApplications() const
 {
     QSettings settings;
     settings.setValue(kPinnedAppsSetting, pinnedApplicationIds_);
+}
+
+QListWidgetItem *AppLauncherWidget::selectedApplicationItem() const
+{
+    if (pinnedList_->currentItem() != nullptr) {
+        return pinnedList_->currentItem();
+    }
+    return applicationList_->currentItem();
+}
+
+void AppLauncherWidget::selectApplication(const QString &id)
+{
+    for (int row = 0; row < pinnedList_->count(); ++row) {
+        if (pinnedList_->item(row)->data(Qt::UserRole).toString() == id) {
+            pinnedList_->setCurrentRow(row);
+            return;
+        }
+    }
+    for (int row = 0; row < applicationList_->count(); ++row) {
+        if (applicationList_->item(row)->data(Qt::UserRole).toString() == id) {
+            applicationList_->setCurrentRow(row);
+            return;
+        }
+    }
+}
+
+void AppLauncherWidget::appendApplicationItem(QListWidget *list, const QString &id, bool pinned)
+{
+    GAppInfo *appInfo = applications_.value(id);
+    auto *item = new QListWidgetItem(appIcon(appInfo), appName(appInfo), list);
+    item->setData(Qt::UserRole, id);
+    const QString description = appDescription(appInfo);
+    const QString detail = description.isEmpty() ? appName(appInfo) : description;
+    item->setToolTip(pinned ? tr("Pinned · %1").arg(detail) : detail);
+    item->setData(Qt::UserRole + 1, pinned);
 }
