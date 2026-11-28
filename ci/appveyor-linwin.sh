@@ -89,7 +89,7 @@ build_and_verify() {
     local normalized="$release_dir/linwin-1.0.0-10-appveyor-ubuntu-24.04-amd64.deb"
     mv "$package" "$normalized"
     (cd "$release_dir" && sha256sum "$(basename "$normalized")" > SHA256SUMS)
-    sha256sum --check "$release_dir/SHA256SUMS"
+    (cd "$release_dir" && sha256sum --check SHA256SUMS)
     printf 'Validated evaluation artifact: %s\n' "$normalized"
 }
 
