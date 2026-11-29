@@ -12,16 +12,17 @@ Windows shell.
 ## Current repository state
 
 - The active checkout is `/workspace/scratch/b409785e0910/LinWin` on
-  `codex/shell-ux-milestone-1` at `93f01168286a2336020f19b045ff21211faf61e2`.
+  `codex/shell-ux-milestone-1` at `c351b8335a4a670af2bf18e1040105ebac09ced4`.
 - PR #28 merged the evaluated desktop milestone into the development branch.
   The merged tree matches the tested AppVeyor head
   `b074fef851c2b6d586d407909535e25194777d57`.
-- The local checkout was restored from that remote development branch and was
-  clean at the merge commit. The earlier local-only checkpoint `ac88d54` was
+- PR #29 refreshed this checkpoint after the merge. The local checkout was
+  restored from the remote development branch, is synced to its current head,
+  and is clean. The earlier local-only checkpoint `ac88d54` was
   not found as a remote commit; do not assume unpushed work from the pruned
   workspace has been recovered.
-- `main` remains at `a0772e16b548526c4daf24ef9d2072fb1440a3ff`. The development
-  branch is 11 commits ahead of `main`; no changes were merged to `main`.
+- `main` remains at `a0772e16b548526c4daf24ef9d2072fb1440a3ff`; no changes
+  were merged to `main`.
 - GitHub Actions and CircleCI were not invoked. AppVeyor remains a manually
   triggered evaluation build, restricted to
   `codex/appveyor-linwin-evaluation`; push and PR webhooks are disabled.
