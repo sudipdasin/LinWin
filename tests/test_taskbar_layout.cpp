@@ -97,6 +97,7 @@ int main(int argc, char **argv)
     }
     settings.setValue("launcher/pinnedApplications",QStringList{"linwin-regression-alpha.desktop"});
     MainWindow window(true, false);
+    qWarning() << "TRACE taskbar: primary overlay constructed";
     window.show();
     window.resize(1180, 760);
     app.processEvents();
@@ -266,6 +267,7 @@ int main(int argc, char **argv)
         if(panel) panel->reject(); else QApplication::closeAllWindows();
     });
     QMetaObject::invokeMethod(quickShortcut,"activated",Qt::DirectConnection);
+    qWarning() << "TRACE taskbar: quick controls complete";
     if(!require(quickOk,"Quick controls must synchronize live themes and privacy preferences.")) return 1;
     for (int i=0; i<themes->count(); ++i) {
         themes->setCurrentIndex(i);
@@ -343,6 +345,7 @@ int main(int argc, char **argv)
     settings.setValue("visual/widgets","hide");hub->visualChanged();app.processEvents();
     if(!require(widgets->isHidden(),"Widget visibility preference must hide actual widgets."))return 1;
     settings.remove("visual");themes->setCurrentIndex(themes->findData("neon"));hub->visualChanged();app.processEvents();
+    qWarning() << "TRACE taskbar: visual settings complete";
     auto *statusFrame=window.findChild<QFrame *>(QStringLiteral("linwinStatusArea"));
     auto *statusArea=static_cast<DesktopStatus *>(statusFrame);
     auto *network=statusFrame?statusFrame->findChild<QPushButton *>(QStringLiteral("linwinStatusNetwork")):nullptr;
@@ -441,6 +444,7 @@ int main(int argc, char **argv)
     if(!require(fixturePin&&!fixturePin->isHidden(),"Pinning must put the actual registered app on the grid."))return 1;
     grid->itemClicked(fixturePin);app.processEvents();
     if(!require(menu->isHidden()&&!start->isChecked(),"Single click on a registered pinned app must launch it and dismiss Start."))return 1;
+    qWarning() << "TRACE taskbar: start menu interactions complete";
     window.resize(1672,941);app.processEvents();
     {QEventLoop settle;QTimer::singleShot(350,&settle,&QEventLoop::quit);settle.exec();}
     if(!require(window.size()==QSize(1672,941),"Approved reference resolution must be preserved."))return 1;
@@ -491,6 +495,7 @@ int main(int argc, char **argv)
     actions.at(4)->trigger();
     app.processEvents();
     if (!require(window.isHidden(), "Confirmed Close LinWin should exit the overlay window.")) return 1;
+    qWarning() << "TRACE taskbar: overlay close checks complete";
 
     MainWindow regularWindow(false, false);
     if (!require(!regularWindow.windowFlags().testFlag(Qt::FramelessWindowHint),
@@ -498,6 +503,7 @@ int main(int argc, char **argv)
 
     settings.setValue(QStringLiteral("appearance/independentWindows"), true);
     MainWindow floating(true, false);
+    qWarning() << "TRACE taskbar: floating window constructed";
     floating.resize(1180,760);
     floating.show();
     app.processEvents();
@@ -600,6 +606,7 @@ int main(int argc, char **argv)
     if(!require(reopenedFiles->isVisible() && reopenedFiles->size()==finalFilesGeometry.size(),
                  "Reopened shell must recover the saved tool size.")) return 1;
     reopenedShell.close();
+    qWarning() << "TRACE taskbar: reopened shell close complete";
     // Exercise the real controller on a small native dialog independently of
     // the content minimum sizes of the full File Explorer and Task Manager.
     QDialog probe;
@@ -619,5 +626,6 @@ int main(int argc, char **argv)
     app.processEvents();
     if (!require(probe.size()==original.size(), "Restore must recover the previous native window size.")) return 1;
     probe.close();
+    qWarning() << "TRACE taskbar: probe close complete; returning from test";
     return 0;
 }
