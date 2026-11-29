@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 23618)
-Total output lines: 1698
-
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "main_window.h"
 #include "appearance_library_page.h"
@@ -108,7 +105,6 @@ QPushButton *makePanelButton(const QString &text, const QString &name, QWidget *
 MainWindow::MainWindow(bool overlayMode, bool shellSessionMode, QWidget *parent)
     : QMainWindow(parent), overlayMode_(overlayMode), shellSessionMode_(shellSessionMode)
 {
-    qWarning().noquote() << "TRACE MainWindow: constructor entered";
     setWindowTitle(QStringLiteral("LinWin Desktop"));
     setMinimumSize(480, 420);
     if (overlayMode_) {
@@ -532,9 +528,7 @@ MainWindow::MainWindow(bool overlayMode, bool shellSessionMode, QWidget *parent)
     rootLayout->addWidget(taskbar);
     setCentralWidget(root);
     QApplication::instance()->installEventFilter(this);
-    qWarning().noquote() << "TRACE MainWindow: central widget installed; updating taskbar";
     updateTaskbarLayout();
-    qWarning().noquote() << "TRACE MainWindow: initial taskbar update complete";
 
     connect(startButton_, &QPushButton::toggled, this, [this](bool visible) {
         if (visible) {
@@ -684,7 +678,236 @@ MainWindow::MainWindow(bool overlayMode, bool shellSessionMode, QWidget *parent)
         "#taskbar QPushButton { background: transparent; color: #f2f2f2; border: 0; border-radius: 0px; padding: 5px 8px; font-size: 12px; min-height: 25px; }"
         "#taskbar QPushButton:hover { background: #35465a; border-bottom: 2px solid #82c8ff; }"
         "#taskbar QPushButton:checked { background: #2d4770; color: white; }"
-        "#taskbar #startButton { background: transparent; color: white; font-weight: 600; padding-left: 12px; padding-right: 12px; }"…3618 tokens truncated…auto *themes=settingsHub_->findChild<QComboBox *>(QStringLiteral("linwinThemeSelector"));
+        "#taskbar #startButton { background: transparent; color: white; font-weight: 600; padding-left: 12px; padding-right: 12px; }"
+        "#taskbar #startButton:hover { background: #353a42; color: #80caff; }"
+        "#windowSwitcherStatus { color: #9dabc2; font-size: 11px; padding: 0 8px; }"
+        "#windowSwitcher QPushButton { background: #292d34; color: #f2f2f2; border: 0; border-bottom: 2px solid #64b8f0; border-radius: 0px; padding: 3px 8px; }"
+        "#windowSwitcher QPushButton:hover { background: #31496c; }"
+        "#panelStatus { color: #b8c5d9; font-size: 12px; }"
+        "#panelClock { color: #f3f6fb; font-size: 12px; font-weight: 600; min-width: 72px; }"
+        "#startMenuPanel { background: #f4f7fb; border: 1px solid #8498ac; border-radius: 0px; }"
+        "#startMenuPanel #pageTitle { font-size: 24px; }"
+        "#startMenuPanel #applicationSearch { background: #f8faff; border: 1px solid #cfd9e8; border-radius: 8px; padding: 10px 12px; }"
+        "#startMenuPanel #primaryAction { background: #3568d4; color: white; border: 0; border-radius: 6px; padding: 8px 14px; font-weight: 600; }");
+    connect(settingsHub_, &SettingsHubWidget::themeChanged, this, &MainWindow::applyTheme);
+    applyTheme(QSettings().value(QStringLiteral("appearance/theme"), QStringLiteral("neon")).toString());
+
+    const bool waylandSession = !qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY")
+        || qEnvironmentVariable("XDG_SESSION_TYPE").compare(QStringLiteral("wayland"), Qt::CaseInsensitive) == 0;
+    wmctrlPath_ = QStandardPaths::findExecutable(QStringLiteral("wmctrl"));
+    if (waylandSession) {
+        windowSwitcherStatus_->setText(tr("Window switching unavailable"));
+        windowSwitcherStatus_->setToolTip(tr("Global window listing and activation require a compositor-specific adapter."));
+        workspaceButton_->setEnabled(false);
+        workspaceButton_->setToolTip(tr("Virtual desktop controls are provided by your Wayland desktop."));
+    } else if (wmctrlPath_.isEmpty()) {
+        windowSwitcherStatus_->setText(tr("Window switching unavailable"));
+        windowSwitcherStatus_->setToolTip(tr("Install wmctrl to enable X11 app switching."));
+        workspaceButton_->setEnabled(false);
+        workspaceButton_->setToolTip(tr("Install wmctrl to enable virtual desktop controls in LinWin."));
+    } else {
+        windowSwitcherStatus_->hide();
+        windowListProcess_ = new QProcess(this);
+        connect(windowListProcess_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+                [this](int code, QProcess::ExitStatus processStatus) {
+            if (processStatus == QProcess::NormalExit && code == 0)
+                updateExternalWindows(QString::fromLocal8Bit(windowListProcess_->readAllStandardOutput()));
+            else if (windowSwitcherStatus_ != nullptr) {
+                windowSwitcherStatus_->setText(tr("Window switching unavailable"));
+                windowSwitcherStatus_->setToolTip(tr("Could not read the X11 window list."));
+                windowSwitcherStatus_->setVisible(windowOrder_.isEmpty());
+            }
+        });
+        xpropPath_=QStandardPaths::findExecutable("xprop");
+        if(!xpropPath_.isEmpty()){
+            activeWindowProcess_=new QProcess(this);
+            connect(activeWindowProcess_,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[this](int code,QProcess::ExitStatus status){
+                updateActiveWindow(code==0&&status==QProcess::NormalExit?QString::fromLocal8Bit(activeWindowProcess_->readAllStandardOutput()):QString());
+            });
+        }
+        windowRefreshTimer_ = new QTimer(this);
+        windowRefreshTimer_->setInterval(1500);
+        connect(windowRefreshTimer_, &QTimer::timeout, this, &MainWindow::refreshExternalWindows);
+        windowRefreshTimer_->start();
+        refreshExternalWindows();
+
+        auto *switchShortcut = new QShortcut(QKeySequence(Qt::ALT | Qt::Key_Tab), this);
+        switchShortcut->setContext(Qt::ApplicationShortcut);
+        connect(switchShortcut, &QShortcut::activated, this, &MainWindow::cycleExternalWindow);
+
+        workspaceSupportAvailable_ = true;
+        workspaceListProcess_ = new QProcess(this);
+        connect(workspaceListProcess_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+                [this](int code, QProcess::ExitStatus processStatus) {
+            if (processStatus == QProcess::NormalExit && code == 0) {
+                updateWorkspaces(QString::fromLocal8Bit(workspaceListProcess_->readAllStandardOutput()));
+            } else if (workspaceButton_ != nullptr) {
+                workspaceButton_->setEnabled(false);
+                workspaceButton_->setToolTip(tr("The X11 window manager could not list virtual desktops."));
+                if (workspaceOverflowAction_ != nullptr) workspaceOverflowAction_->setEnabled(false);
+            }
+        });
+        workspaceCommandProcess_ = new QProcess(this);
+        connect(workspaceCommandProcess_, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+                [this](int code, QProcess::ExitStatus processStatus) {
+            if (processStatus != QProcess::NormalExit || code != 0) {
+                if (workspaceButton_ != nullptr)
+                    workspaceButton_->setToolTip(tr("The desktop change failed. Check that your X11 window manager supports virtual desktops."));
+                return;
+            }
+            refreshWorkspaces();
+        });
+        workspaceRefreshTimer_ = new QTimer(this);
+        workspaceRefreshTimer_->setInterval(2500);
+        connect(workspaceRefreshTimer_, &QTimer::timeout, this, &MainWindow::refreshWorkspaces);
+        workspaceRefreshTimer_->start();
+        connect(workspaceMenu_, &QMenu::aboutToShow, this, &MainWindow::refreshWorkspaces);
+        refreshWorkspaces();
+    }
+
+    updateShellGeometry();
+}
+
+void MainWindow::refreshExternalWindows()
+{
+    if (windowListProcess_ != nullptr && windowListProcess_->state() == QProcess::NotRunning)
+        windowListProcess_->start(wmctrlPath_, {QStringLiteral("-lp")});
+    if(activeWindowProcess_&&activeWindowProcess_->state()==QProcess::NotRunning)
+        activeWindowProcess_->start(xpropPath_,{"-root","_NET_ACTIVE_WINDOW"});
+}
+
+void MainWindow::updateActiveWindow(const QString &output)
+{
+    const auto match=QRegularExpression("0x[0-9a-fA-F]+").match(output);
+    bool ok=false;const auto active=match.captured().toULongLong(&ok,16);
+    for(auto it=windowButtons_.begin();it!=windowButtons_.end();++it){
+        bool valid=false;const auto id=it.key().toULongLong(&valid,16);
+        auto *button=it.value();const bool selected=ok&&valid&&active!=0&&active==id;
+        if(button->property("linwinActiveWindow").toBool()==selected)continue;
+        button->setProperty("linwinActiveWindow",selected);
+        button->style()->unpolish(button);button->style()->polish(button);button->update();
+    }
+}
+
+void MainWindow::updateExternalWindows(const QString &output)
+{
+    static const QRegularExpression rowPattern(QStringLiteral("^\\s*(0x[0-9a-fA-F]+)\\s+(-?\\d+)\\s+(\\d+)\\s+\\S+\\s+(.*)$"));
+    QStringList currentOrder;
+    const qint64 ownPid = QCoreApplication::applicationPid();
+    const QStringList lines = output.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    for (const QString &line : lines) {
+        const auto match = rowPattern.match(line);
+        if (!match.hasMatch() || match.captured(3).toLongLong() == ownPid) continue;
+        const QString id = match.captured(1);
+        const QString title = match.captured(4).trimmed();
+        if (title.isEmpty() || currentOrder.contains(id)) continue;
+        // Exclude the host desktop and panel by process identity, not title.
+        const QString pid=match.captured(3);
+        QString processName;
+        QFile comm(QStringLiteral("/proc/%1/comm").arg(pid));
+        if(comm.open(QIODevice::ReadOnly)) {
+            const QByteArray name=comm.readLine().trimmed();
+            if(name=="xfce4-panel" || name=="xfdesktop") continue;
+            processName=QString::fromUtf8(name);
+        }
+        currentOrder.append(id);
+        QPushButton *button = windowButtons_.value(id, nullptr);
+        if (button == nullptr) {
+            button = new QPushButton(windowButtonsLayout_->parentWidget());
+            button->setObjectName(QStringLiteral("linwinExternalWindow"));
+            button->setProperty("linwinWindowId",id);
+            QIcon icon;
+            // Prefer the actual host icon theme and process identity. Fall
+            // back to a generic window icon; never guess from private titles.
+            if(!processName.isEmpty()) icon=QIcon::fromTheme(processName);
+            if(icon.isNull()) icon=LinWinVisual::shellIcon(LinWinVisual::Glyph::Desktop);
+            button->setProperty("linwinProcessIcon",processName);
+            button->setIcon(icon);
+            connect(button, &QPushButton::clicked, this, [this, id]() { activateExternalWindow(id); });
+            windowButtons_.insert(id, button);
+            windowButtonsLayout_->insertWidget(windowButtonsLayout_->count()-1,button);
+            button->setContextMenuPolicy(Qt::ActionsContextMenu);
+            auto *activate=new QAction(tr("Switch to window"),button);button->addAction(activate);
+            connect(activate,&QAction::triggered,this,[this,id]{activateExternalWindow(id);});
+            auto *closeWindow=new QAction(tr("Close window"),button);closeWindow->setObjectName("linwinCloseExternalWindow");button->addAction(closeWindow);
+            connect(closeWindow,&QAction::triggered,this,[this,id]{
+                if(windowButtons_.contains(id)&&QRegularExpression(QStringLiteral("^0x[0-9a-fA-F]+$")).match(id).hasMatch()&&!wmctrlPath_.isEmpty())
+                    QProcess::startDetached(wmctrlPath_,{QStringLiteral("-ic"),id});
+            });
+        }
+        const bool premium=(themeId_==QStringLiteral("neon") || (themeId_!="minimal" && QSettings().value("visual/compactAllThemes",true).toBool())) && width()>=1450;
+    QSettings visual;
+    const bool small=visual.value("visual/smallTaskbar",false).toBool();
+    const bool compactWindows=LinWinLayout::compactWindows(premium,visual.value("visual/windowLabels",false).toBool());
+        button->setText(compactWindows?QString():title.size()>20?title.left(19)+QChar(0x2026):title);
+        button->setMinimumWidth(compactWindows?42:0);
+        button->setMaximumWidth(compactWindows?48:180);
+        button->setIconSize(QSize(premium&&!small?26:16,premium&&!small?26:16));
+        // Evaluate visibility against the actual shell palette. Dark themed
+        // application icons can otherwise disappear on a dark taskbar.
+        const QString name=button->property("linwinProcessIcon").toString();
+        const QString mode=visual.value("visual/shellMode","theme").toString();
+        const auto &theme=LinWinVisual::theme(themeId_);
+        const QColor background=mode=="light"?QColor("#edf2f8"):mode=="dark"?QColor("#17222f"):mode=="contrast"?QColor("#000000"):QColor(LinWinVisual::qstr(theme.panel));
+        const QString iconKey=QStringLiteral("%1:%2").arg(name,background.name());
+        if(button->property("linwinIconKey").toString()!=iconKey){
+            QIcon candidate=QIcon::fromTheme(name);
+            const QImage pixels=candidate.pixmap(32,32).toImage().convertToFormat(QImage::Format_ARGB32);
+            int opaque=0,contrasting=0;
+            for(int y=0;y<pixels.height();++y)for(int x=0;x<pixels.width();++x){
+                const QColor color=pixels.pixelColor(x,y);if(color.alpha()<120)continue;
+                ++opaque;
+                if(qMax(qAbs(color.red()-background.red()),qMax(qAbs(color.green()-background.green()),qAbs(color.blue()-background.blue())))>=100)++contrasting;
+            }
+            if(opaque==0||contrasting*8<opaque)candidate=LinWinVisual::shellIcon(LinWinVisual::Glyph::Desktop);
+            button->setIcon(candidate);button->setProperty("linwinIconKey",iconKey);
+        }
+        button->setToolTip(title);
+        button->setAccessibleName(title);
+    }
+
+    for (auto it = windowButtons_.begin(); it != windowButtons_.end();) {
+        if (!currentOrder.contains(it.key())) {
+            windowButtonsLayout_->removeWidget(it.value());
+            it.value()->deleteLater();
+            it = windowButtons_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    windowOrder_ = currentOrder;
+    if (windowSwitcherStatus_ != nullptr) {
+        windowSwitcherStatus_->setVisible(windowOrder_.isEmpty());
+        if (windowOrder_.isEmpty()) windowSwitcherStatus_->setText(tr("No other open windows."));
+    }
+    if (windowCursor_ >= static_cast<int>(windowOrder_.size())) windowCursor_ = -1;
+}
+
+void MainWindow::activateExternalWindow(const QString &id)
+{
+    if (!windowButtons_.contains(id)||wmctrlPath_.isEmpty()||!QRegularExpression(QStringLiteral("^0x[0-9a-fA-F]+$")).match(id).hasMatch()) return;
+    QProcess::startDetached(wmctrlPath_, {QStringLiteral("-ia"), id});
+}
+
+void MainWindow::showCommandPalette()
+{
+    if(commandPaletteOpen_ || quickControlsOpen_ || overviewOpen_) return;
+    commandPaletteOpen_=true;
+    using namespace LinWinVisual;
+    QList<Command> commands;
+    auto add=[&](const QString &id,const QString &title,const QString &keywords,Glyph glyph){
+        commands.append({id,title,keywords,shellIcon(glyph)});
+    };
+    if(componentEnabled(QStringLiteral("files"))) add("files",tr("Open File Explorer"),tr("folders documents storage"),Glyph::Files);
+    if(componentEnabled(QStringLiteral("task-manager"))) add("tasks",tr("Open Task Manager"),tr("cpu ram processes performance"),Glyph::Tasks);
+    if(componentEnabled(QStringLiteral("clipboard"))) add("clipboard",tr("Open Clipboard history"),tr("copy paste"),Glyph::Clipboard);
+    add("settings",tr("Open Settings"),tr("preferences configuration"),Glyph::Settings);
+    add("background",tr("Personalization: Background"),tr("wallpaper picture slideshow color"),Glyph::Settings);
+    add("overview",tr("Open Task View"),tr("switch windows overview"),Glyph::Desktop);
+    add("desktop",tr("Show desktop / restore hidden tools"),tr("hide windows recall"),Glyph::Desktop);
+    if(desktopSurface_) {
+        add("quick",tr("Open Quick Controls"),tr("effects privacy graphics"),Glyph::Settings);
+        auto *themes=settingsHub_->findChild<QComboBox *>(QStringLiteral("linwinThemeSelector"));
         if(themes) for(int i=0;i<themes->count();++i)
             add(QStringLiteral("theme:")+themes->itemData(i).toString(),tr("Theme: %1").arg(themes->itemText(i)),tr("appearance personalization wallpaper"),Glyph::Settings);
     }
