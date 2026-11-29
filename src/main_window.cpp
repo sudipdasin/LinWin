@@ -1487,10 +1487,17 @@ void MainWindow::updateTaskbarLayout()
         const bool top=visual.value("visual/taskbarPosition","bottom").toString()=="top";
         if(!dockTransition_)syncDetachedTaskbar(panel,top);
         if(!detachedTaskbar_){
-            if(auto *rootLayout=qobject_cast<QVBoxLayout *>(centralWidget()->layout())){
-                const int target=top?0:1;
-                if(rootLayout->indexOf(panel)!=target){rootLayout->removeWidget(panel);rootLayout->insertWidget(target,panel);}
-                rootLayout->activate();
+            // Component visibility is applied while the constructor is still
+            // assembling the shell, before setCentralWidget() installs root.
+            // In that phase there is no central widget whose layout can be
+            // reordered yet; the normal post-install update will place it.
+            auto *root=centralWidget();
+            if(root){
+                if(auto *rootLayout=qobject_cast<QVBoxLayout *>(root->layout())){
+                    const int target=top?0:1;
+                    if(rootLayout->indexOf(panel)!=target){rootLayout->removeWidget(panel);rootLayout->insertWidget(target,panel);}
+                    rootLayout->activate();
+                }
             }
         }
     }
