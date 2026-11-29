@@ -1,0 +1,13 @@
+version: '1.0.1.{build}'
+image: Ubuntu2404
+branches:
+  only:
+    - codex/appveyor-candidate-review
+skip_tags: true
+max_jobs: 1
+install:
+  - sh: bash ci/appveyor-candidate.sh prepare
+build_script:
+  - sh: bash ci/appveyor-candidate.sh build
+test: off
+deploy: off
