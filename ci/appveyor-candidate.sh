@@ -13,7 +13,7 @@ fail() {
 }
 
 check_dependencies() {
-    local required=(cmake g++ pkg-config python3 timeout xvfb-run ctest)
+    local required=(cmake g++ gdb pkg-config python3 timeout xvfb-run ctest)
     local missing=()
     local command_name
     for command_name in "${required[@]}"; do
@@ -33,7 +33,7 @@ prepare() {
     sudo apt-get update
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
         cmake g++ pkg-config libglib2.0-dev libxcb1-dev qt6-base-dev \
-        xvfb xauth python3
+        xvfb xauth python3 gdb
     check_dependencies
 }
 
@@ -48,11 +48,16 @@ build_and_verify() {
 
     rm -rf "$build_dir"
     cmake -S "$repo_root" -B "$build_dir" \
-        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_BUILD_TYPE=RelWithDebInfo \
         -DCMAKE_INSTALL_PREFIX=/usr \
         -DBUILD_TESTING=ON
     cmake --build "$build_dir" --parallel 1
-    ctest --test-dir "$build_dir" --output-on-failure
+    if ! ctest --test-dir "$build_dir" --output-on-failure; then
+        printf 'CTest failed; collecting a native backtrace for the responsive taskbar integration test.\\n' >&2
+        QT_QPA_PLATFORM=offscreen gdb --batch -ex run -ex 'thread apply all bt full' \\
+            --args "$build_dir/linwin-taskbar-layout-tests" || true
+        exit 1
+    fi
 
     local version
     version="$(QT_QPA_PLATFORM=offscreen "$build_dir/linwin" --version)"
