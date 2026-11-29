@@ -48,7 +48,6 @@ Total output lines: 1698
 #include <QListWidget>
 #include <QUrl>
 #include <algorithm>
-#include <cstdio>
 #include <QCoreApplication>
 #include <QKeySequence>
 #include <QProcess>
@@ -109,7 +108,7 @@ QPushButton *makePanelButton(const QString &text, const QString &name, QWidget *
 MainWindow::MainWindow(bool overlayMode, bool shellSessionMode, QWidget *parent)
     : QMainWindow(parent), overlayMode_(overlayMode), shellSessionMode_(shellSessionMode)
 {
-    std::fprintf(stderr, "TRACE MainWindow: constructor entered\n"); std::fflush(stderr);
+    qWarning().noquote() << "TRACE MainWindow: constructor entered";
     setWindowTitle(QStringLiteral("LinWin Desktop"));
     setMinimumSize(480, 420);
     if (overlayMode_) {
@@ -533,9 +532,9 @@ MainWindow::MainWindow(bool overlayMode, bool shellSessionMode, QWidget *parent)
     rootLayout->addWidget(taskbar);
     setCentralWidget(root);
     QApplication::instance()->installEventFilter(this);
-    std::fprintf(stderr, "TRACE MainWindow: central widget installed; updating taskbar\n"); std::fflush(stderr);
+    qWarning().noquote() << "TRACE MainWindow: central widget installed; updating taskbar";
     updateTaskbarLayout();
-    std::fprintf(stderr, "TRACE MainWindow: initial taskbar update complete\n"); std::fflush(stderr);
+    qWarning().noquote() << "TRACE MainWindow: initial taskbar update complete";
 
     connect(startButton_, &QPushButton::toggled, this, [this](bool visible) {
         if (visible) {

@@ -97,9 +97,9 @@ int main(int argc, char **argv)
         if(desktop.write(body)!=body.size())return 1;
     }
     settings.setValue("launcher/pinnedApplications",QStringList{"linwin-regression-alpha.desktop"});
-    std::fprintf(stderr, "TRACE taskbar: entering primary overlay constructor\n"); std::fflush(stderr);
+    qWarning().noquote() << "TRACE taskbar: entering primary overlay constructor";
     MainWindow window(true, false);
-    std::fprintf(stderr, "TRACE taskbar: primary overlay constructed\n"); std::fflush(stderr);
+    qWarning().noquote() << "TRACE taskbar: primary overlay constructed";
     window.show();
     window.resize(1180, 760);
     app.processEvents();
