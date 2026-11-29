@@ -116,7 +116,7 @@ inline int run(QApplication &app,const QString &directory) {
     QSettings prefs;prefs.setValue("appearance/theme","neon");prefs.setValue("launcher/showRecent",false);prefs.setValue("visual/widgets","show");
     // Xvfb has no window manager to honor EWMH fullscreen requests.
     // Size the frameless overlay explicitly to the real X11 screen geometry.
-    const auto *screen=app.primaryScreen();
+    auto *screen=app.primaryScreen();
     if(!screen||!screen->geometry().isValid()){qCritical("No valid X11 screen.");return 2;}
     const QRect screenGeometry=screen->geometry();
     const bool windowActions=qEnvironmentVariable("LINWIN_QA_WINDOW_ACTIONS")=="1";
