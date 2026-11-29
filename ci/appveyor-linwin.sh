@@ -53,6 +53,8 @@ build_and_verify() {
     check_dependencies
     [[ "${APPVEYOR:-}" == true ]] || fail 'build mode is restricted to the AppVeyor worker'
 
+    python3 -m unittest discover -s tests -p 'test_*.py' -v
+
     rm -rf "$build_dir"
     cmake -S "$repo_root" -B "$build_dir" \
         -DCMAKE_BUILD_TYPE=Release \
