@@ -53,9 +53,8 @@ build_and_verify() {
         -DBUILD_TESTING=ON
     cmake --build "$build_dir" --parallel 1
     if ! ctest --test-dir "$build_dir" --output-on-failure; then
-        printf 'CTest failed; collecting a native backtrace for the responsive taskbar integration test.\\n' >&2
-        QT_QPA_PLATFORM=offscreen gdb --batch -ex run -ex 'thread apply all bt full' \\
-            --args "$build_dir/linwin-taskbar-layout-tests" || true
+        printf '%s\n' 'CTest failed; collecting a native backtrace for the responsive taskbar integration test.' >&2
+        QT_QPA_PLATFORM=offscreen gdb --batch -ex run -ex 'thread apply all bt full' --args "$build_dir/linwin-taskbar-layout-tests" || true
         exit 1
     fi
 
