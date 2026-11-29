@@ -8,7 +8,7 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTOUIC ON)
 set(CMAKE_AUTORCC ON)
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Concurrent)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GIO_UNIX REQUIRED IMPORTED_TARGET gio-unix-2.0)
 
@@ -21,6 +21,8 @@ set(LINWIN_SHELL_SOURCES
     src/clipboard_history_widget.h
     src/file_manager_widget.cpp
     src/file_manager_widget.h
+    src/file_search.cpp
+    src/file_search.h
     src/task_manager_widget.cpp
     src/task_manager_widget.h
     src/system_profile.cpp
@@ -29,11 +31,13 @@ set(LINWIN_SHELL_SOURCES
     src/system_profile.h
     src/setup_wizard.cpp
     src/setup_wizard.h
+    src/snap_layout.cpp
+    src/snap_layout.h
 )
 
 qt_add_executable(linwin src/main.cpp ${LINWIN_SHELL_SOURCES})
 
-target_link_libraries(linwin PRIVATE Qt6::Widgets PkgConfig::GIO_UNIX)
+target_link_libraries(linwin PRIVATE Qt6::Widgets Qt6::Concurrent PkgConfig::GIO_UNIX)
 target_compile_options(linwin PRIVATE
     "$<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Wconversion;-Wshadow>"
 )
@@ -52,6 +56,15 @@ target_compile_options(linwin-session-helper PRIVATE
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(linwin-app-launcher-tests
+        tests/test_app_launcher.cpp
+        src/app_launcher_widget.cpp
+        src/app_launcher_widget.h
+    )
+    target_include_directories(linwin-app-launcher-tests PRIVATE src)
+    target_link_libraries(linwin-app-launcher-tests PRIVATE Qt6::Widgets PkgConfig::GIO_UNIX)
+    add_test(NAME start-menu-pinned-apps COMMAND linwin-app-launcher-tests)
+
     add_executable(linwin-task-manager-tests
         tests/test_task_manager.cpp
         src/task_manager_widget.cpp
@@ -95,9 +108,11 @@ if(BUILD_TESTING)
         tests/test_file_manager.cpp
         src/file_manager_widget.cpp
         src/file_manager_widget.h
+        src/file_search.cpp
+        src/file_search.h
     )
     target_include_directories(linwin-file-manager-tests PRIVATE src)
-    target_link_libraries(linwin-file-manager-tests PRIVATE Qt6::Widgets PkgConfig::GIO_UNIX)
+    target_link_libraries(linwin-file-manager-tests PRIVATE Qt6::Widgets Qt6::Concurrent PkgConfig::GIO_UNIX)
     target_compile_options(linwin-file-manager-tests PRIVATE
         "$<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Wconversion;-Wshadow>"
     )
@@ -118,6 +133,19 @@ if(BUILD_TESTING)
         "$<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Wconversion;-Wshadow>"
     )
     add_test(NAME responsive-taskbar COMMAND linwin-taskbar-layout-tests)
+
+    add_executable(linwin-snap-layout-tests
+        tests/test_snap_layout.cpp
+        src/snap_layout.cpp
+        src/snap_layout.h
+    )
+    target_include_directories(linwin-snap-layout-tests PRIVATE src)
+    target_link_libraries(linwin-snap-layout-tests PRIVATE Qt6::Widgets)
+    target_compile_options(linwin-snap-layout-tests PRIVATE
+        "$<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Wconversion;-Wshadow>"
+    )
+    add_test(NAME x11-snap-layouts COMMAND linwin-snap-layout-tests)
+
     add_test(NAME x11-session-wrapper
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_session_wrapper.sh
             ${CMAKE_CURRENT_SOURCE_DIR}/data/linwin-session)
@@ -126,7 +154,7 @@ if(BUILD_TESTING)
     add_test(NAME in-app-updater
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_updater.py)
 
-    set_tests_properties(task-manager-tabs clipboard-center settings-hub-search setup-wizard-review file-manager-quick-access xfce-dependency-plan responsive-taskbar x11-session-wrapper in-app-updater PROPERTIES
+    set_tests_properties(start-menu-pinned-apps task-manager-tabs clipboard-center settings-hub-search setup-wizard-review file-manager-quick-access xfce-dependency-plan responsive-taskbar x11-session-wrapper in-app-updater PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         TIMEOUT 20
     )
@@ -147,11 +175,11 @@ set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Windows-style Linux desktop overlay preview")
 set(CPACK_PACKAGE_CONTACT "See the project repository for maintainer contacts")
 set(CPACK_DEBIAN_PACKAGE_MAINTAINER "LinWin contributors")
-set(CPACK_DEBIAN_PACKAGE_RELEASE "9")
+set(CPACK_DEBIAN_PACKAGE_RELEASE "10")
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "python3")
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 set(CPACK_RPM_PACKAGE_LICENSE "GPL-3.0-or-later")
-set(CPACK_RPM_PACKAGE_RELEASE "9")
+set(CPACK_RPM_PACKAGE_RELEASE "10")
 set(CPACK_RPM_PACKAGE_REQUIRES "python3")
 set(CPACK_GENERATOR "TGZ;DEB;RPM")
 include(CPack)

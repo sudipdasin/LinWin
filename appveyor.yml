@@ -1,0 +1,17 @@
+# Free AppVeyor OSS evaluation only. Produces a test DEB artifact; no release.
+version: '1.0.0.{build}'
+image: Ubuntu2404
+branches:
+  only:
+    - codex/appveyor-linwin-evaluation
+skip_tags: true
+max_jobs: 1
+install:
+  - sh: bash ci/appveyor-linwin.sh prepare
+build_script:
+  - sh: bash ci/appveyor-linwin.sh build
+test: off
+artifacts:
+  - path: build/appveyor/release/*.deb
+  - path: build/appveyor/release/SHA256SUMS
+deploy: off

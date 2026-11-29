@@ -17,3 +17,7 @@
 /linwin-pro/
 /pro-assets/
 *.pro-secrets
+
+# Python test and bytecode caches
+__pycache__/
+*.py[cod]

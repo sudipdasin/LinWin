@@ -1,7 +1,7 @@
 # Maintainer: LinWin contributors
 pkgname=linwin
 pkgver=1.0.0
-pkgrel=9
+pkgrel=10
 pkgdesc='Windows-style Linux desktop overlay preview'
 arch=('x86_64')
 url='https://github.com/sudipdasin/LinWin'

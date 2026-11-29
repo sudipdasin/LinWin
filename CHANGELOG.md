@@ -2,6 +2,22 @@
 
 All notable LinWin changes will be recorded here. This project is in early development and has not made a stable release.
 
+## Unreleased - GitHub release-based updater
+
+- Replace the unavailable Vercel update feed with the public GitHub Releases API and repository-tagged release assets.
+- Restrict metadata, download, and redirect hosts; validate release asset shape and reject duplicate or malformed package assets.
+- Cross-check the release SHA256SUMS entry against GitHub's optional per-asset digest when the API provides it.
+- Keep SHA-256 verification, package identity/version/architecture checks, target-specific Qt dependencies, and explicit system authorization before upgrades.
+- Point public download and checksum links directly at GitHub Releases so the desktop updater and README no longer depend on a Vercel deployment.
+- Require one manual update for installations still pinned to the retired Vercel feed.
+
+## 1.0.0-beta.10 - Vercel in-app update feed
+
+- Read update metadata and verified installer assets from the LinWin download portal without invoking CI workflows.
+- Pin redirects, package paths, distro targets, package versions, architectures, and checksums before installation.
+- Bump native package revisions to 10 so beta.10 upgrades beta.9.
+- Document the one-time manual migration from the previous release feed.
+
 ## 1.0.0-beta.9 - Windows-style desktop interaction pass
 
 - Replace text-heavy pinned taskbar buttons with icon-first controls that keep explicit accessible names and tooltips.

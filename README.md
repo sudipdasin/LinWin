@@ -1,10 +1,10 @@
 <!-- LATEST-RELEASE:START -->
-## Latest published release: v1.0.0-beta.8
-**[Release notes and downloads](https://github.com/sudipdasin/LinWin/releases/tag/v1.0.0-beta.8)** · Prerelease
+## Current installer preview: v1.0.0-beta.10
+**[Download LinWin for Mint, Ubuntu, or Debian](https://github.com/sudipdasin/LinWin/releases)** · public Linux beta
 
 | Asset | Download |
 | --- | --- |
-| Source archive | [Download ZIP](https://github.com/sudipdasin/LinWin/releases/tag/v1.0.0-beta.8) |
+| SHA256SUMS | [Choose the matching release checksum](https://github.com/sudipdasin/LinWin/releases) |
 <!-- LATEST-RELEASE:END -->
 
 # LinWin
@@ -19,7 +19,7 @@ The public LinWin repository is the complete, independently useful **LinWin Free
 
 ## Project status
 
-**Status: preparing 1.0.0-beta.8, an experimental public testing preview.** LinWin now launches by default as a borderless full-screen overlay above the current desktop, with a desktop workspace and LinWin taskbar. Use **Linux desktop** or **Meta+D** to minimize LinWin and reveal the existing desktop, then select LinWin from the host taskbar to return; use **×** or **More → Close LinWin** to exit. Run `linwin --window` for a normal development window. This overlay is an application-level approximation and does not replace the Linux display manager, window manager, or system shell. The optional X11 login-session adapter remains available through LinWin Setup on systems with XFCE's `xfwm4`, `xfsettingsd`, and `xfdesktop`; your original desktop remains selectable as a recovery option. The adapter does not support Wayland or other window managers yet. Clipboard history is opt-in and saved text is unencrypted. X11 window listing and in-app Alt+Tab require `wmctrl`; Wayland uses the host compositor's switcher. See [beta readiness and testing limits](docs/BETA_READINESS.md), [architecture](docs/ARCHITECTURE.md), [installer specification](docs/INSTALLER_SPEC.md), and [roadmap](ROADMAP.md).
+**Status: 1.0.0-beta.10, an experimental public testing preview.** LinWin now launches by default as a borderless full-screen overlay above the current desktop, with a desktop workspace and LinWin taskbar. Use **Linux desktop** or **Meta+D** to minimize LinWin and reveal the existing desktop, then select LinWin from the host taskbar to return; use **×** or **More → Close LinWin** to exit. Run `linwin --window` for a normal development window. This overlay is an application-level approximation and does not replace the Linux display manager, window manager, or system shell. The optional X11 login-session adapter remains available through LinWin Setup on systems with XFCE's `xfwm4`, `xfsettingsd`, and `xfdesktop`; your original desktop remains selectable as a recovery option. The adapter does not support Wayland or other window managers yet. Clipboard history is opt-in and saved text is unencrypted. X11 window listing and in-app Alt+Tab require `wmctrl`; Wayland uses the host compositor's switcher. See [beta readiness and testing limits](docs/BETA_READINESS.md), [architecture](docs/ARCHITECTURE.md), [installer specification](docs/INSTALLER_SPEC.md), and [roadmap](ROADMAP.md).
 
 The taskbar adapts to narrow windows: its secondary actions move into **More**, and open-window/system details collapse to make room for the core navigation. On X11, the **Desktop** menu lists the current virtual desktop, switches to another desktop, and adds one without a terminal; the menu also appears under **More** on narrow windows. LinWin reads these workspaces through `wmctrl`; Wayland keeps its compositor-managed workspace controls. The Files page adds a Quick access sidebar for common folders, per-user pinned folders, mounted removable media, and a name filter for the current folder.
 

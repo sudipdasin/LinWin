@@ -19,32 +19,61 @@ from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 REPOSITORY = "sudipdasin/LinWin"
-API_URL = f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=100"
+FEED_URL = f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=100"
 DOWNLOAD_ROOT = f"https://github.com/{REPOSITORY}/releases/download"
+API_HOST = "api.github.com"
+RELEASE_HOST = "github.com"
+RELEASE_ASSET_HOST = "release-assets.githubusercontent.com"
+GITHUB_API_VERSION = "2026-03-10"
 USER_AGENT = "LinWin-In-App-Updater"
 MAX_RELEASE_BYTES = 100 * 1024 * 1024
 
 
+def trusted_update_url(url: str) -> bool:
+    parsed = urlparse(url)
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    if port not in (None, 443) or parsed.username is not None or parsed.password is not None:
+        return False
+    if parsed.scheme != "https" or parsed.fragment:
+        return False
+    if parsed.hostname == API_HOST:
+        return parsed.path == f"/repos/{REPOSITORY}/releases" and parsed.query == "per_page=100"
+    if parsed.hostname == RELEASE_HOST:
+        return parsed.path.startswith(f"/{REPOSITORY}/releases/download/")
+    return (
+        parsed.hostname == RELEASE_ASSET_HOST
+    )
+
+
 class HttpsRedirectHandler(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        parsed = urlparse(newurl)
-        if parsed.scheme != "https" or parsed.hostname not in {
-            "api.github.com", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"
-        }:
+        if not trusted_update_url(newurl):
             raise ValueError("Refusing an insecure update redirect")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def fetch(url: str, *, limit: int = MAX_RELEASE_BYTES) -> bytes:
-    if urlparse(url).scheme != "https":
-        raise ValueError("Update URLs must use HTTPS")
-    request = Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"})
+def fetch(
+    url: str,
+    *,
+    limit: int = MAX_RELEASE_BYTES,
+    accept: str = "application/vnd.github+json",
+) -> bytes:
+    if not trusted_update_url(url):
+        raise ValueError("Update URLs must use the pinned HTTPS update host")
+    request = Request(url, headers={
+        "User-Agent": USER_AGENT,
+        "Accept": accept,
+        "X-GitHub-Api-Version": GITHUB_API_VERSION,
+    })
     opener = build_opener(HttpsRedirectHandler())
     try:
         with opener.open(request, timeout=30) as response:
             final_url = response.geturl()
-            if urlparse(final_url).scheme != "https":
-                raise ValueError("Refusing an insecure update download")
+            if not trusted_update_url(final_url):
+                raise ValueError("Refusing an untrusted update download")
             length = response.headers.get("Content-Length")
             if length and int(length) > limit:
                 raise ValueError("Update download exceeds the 100 MiB safety limit")
@@ -106,13 +135,28 @@ def expected_asset(tag: str, target: str) -> str:
 def choose_release(releases: list[dict[str, Any]], target: str) -> dict[str, Any]:
     # Debian revision mapping is explicit for beta.N releases. Stable releases
     # require a matching package-version policy before the updater can accept them.
-    candidates = [release for release in releases if not release.get("draft")
+    if not isinstance(releases, list):
+        raise ValueError("Update server returned an unexpected release list")
+    candidates = [release for release in releases if isinstance(release, dict) and not release.get("draft")
                   and re.fullmatch(r"v?\d+\.\d+\.\d+-beta\.\d+", str(release.get("tag_name", "")))]
     candidates.sort(key=lambda release: tag_key(str(release["tag_name"])), reverse=True)
     for release in candidates:
         tag = str(release["tag_name"])
         asset_name = expected_asset(tag, target)
-        assets = {asset.get("name"): asset for asset in release.get("assets", []) if isinstance(asset, dict)}
+        release_assets = release.get("assets")
+        if not isinstance(release_assets, list):
+            continue
+        assets: dict[str, dict[str, Any]] = {}
+        duplicate_names: set[str] = set()
+        for asset in release_assets:
+            if not isinstance(asset, dict) or not isinstance(asset.get("name"), str):
+                continue
+            name = asset["name"]
+            if name in assets:
+                duplicate_names.add(name)
+            assets[name] = asset
+        if duplicate_names:
+            continue
         asset = assets.get(asset_name)
         checksums = assets.get("SHA256SUMS")
         if not asset or not checksums:
@@ -122,8 +166,15 @@ def choose_release(releases: list[dict[str, Any]], target: str) -> dict[str, Any
             continue
         if checksums.get("browser_download_url") != f"{DOWNLOAD_ROOT}/{tag}/SHA256SUMS":
             continue
+        asset_digest = asset.get("digest")
+        if asset_digest is not None:
+            digest_match = re.fullmatch(r"sha256:([0-9a-fA-F]{64})", str(asset_digest))
+            if not digest_match:
+                continue
+            asset_digest = digest_match.group(1).lower()
         return {"tag": tag, "version": package_version_for_tag(tag), "asset": asset_name,
-                "asset_url": expected_url, "checksums_url": f"{DOWNLOAD_ROOT}/{tag}/SHA256SUMS"}
+                "asset_url": expected_url, "checksums_url": f"{DOWNLOAD_ROOT}/{tag}/SHA256SUMS",
+                "asset_digest": asset_digest}
     raise ValueError(f"No complete published LinWin release supports the {target} package target")
 
 
@@ -147,6 +198,16 @@ def version_tuple(version: str) -> tuple[int, ...]:
         raise ValueError(f"Unexpected Qt dependency version: {version}") from exc
 
 
+def has_dependency(depends: str, package: str) -> bool:
+    """Match a package token in Debian dependency clauses, including alternatives."""
+    for clause in depends.split(","):
+        for alternative in clause.split("|"):
+            token = alternative.strip().split("(", 1)[0].strip()
+            if token == package or token.startswith(f"{package}:"):
+                return True
+    return False
+
+
 def validate_target_dependencies(target: str, depends: str) -> None:
     normalized = " ".join(depends.split())
     core = re.search(r"libqt6core6t64\s*\(>=\s*([0-9.]+)\)", normalized)
@@ -156,8 +217,10 @@ def validate_target_dependencies(target: str, depends: str) -> None:
     if target == "ubuntu":
         if not (version_tuple("6.4.0") <= qt_version <= version_tuple("6.4.2")):
             raise ValueError(f"Ubuntu/Mint package requires Qt {core.group(1)}; supported range is 6.4.0 through 6.4.2")
-        if not re.search(r"libqt6gui6t64(?:\s|,|\()", normalized) or not re.search(r"libqt6widgets6t64(?:\s|,|\()", normalized):
+        if not has_dependency(normalized, "libqt6gui6t64") or not has_dependency(normalized, "libqt6widgets6t64"):
             raise ValueError("Ubuntu/Mint package must use the t64 Qt GUI and Widgets libraries")
+        if not has_dependency(normalized, "libqt6concurrent6t64"):
+            raise ValueError("Ubuntu/Mint package is missing the Qt Concurrent runtime dependency")
         stdcxx = re.search(r"libstdc\+\+6\s*\(>=\s*(\d+)", normalized)
         if stdcxx and int(stdcxx.group(1)) >= 14:
             raise ValueError("Ubuntu/Mint package must not require Debian 13's libstdc++ 14")
@@ -165,10 +228,12 @@ def validate_target_dependencies(target: str, depends: str) -> None:
     if target == "debian":
         if qt_version < version_tuple("6.8.2"):
             raise ValueError(f"Debian 13 package requires Qt {core.group(1)}; expected at least 6.8.2")
-        if re.search(r"libqt6gui6t64(?:\s|,|\()|libqt6widgets6t64(?:\s|,|\()", normalized):
+        if has_dependency(normalized, "libqt6gui6t64") or has_dependency(normalized, "libqt6widgets6t64"):
             raise ValueError("Debian 13 package must use the non-t64 Qt GUI and Widgets libraries")
-        if not re.search(r"libqt6gui6(?:\s|,|\()", normalized) or not re.search(r"libqt6widgets6(?:\s|,|\()", normalized):
+        if not has_dependency(normalized, "libqt6gui6") or not has_dependency(normalized, "libqt6widgets6"):
             raise ValueError("Debian 13 package must depend on the non-t64 Qt GUI and Widgets libraries")
+        if not has_dependency(normalized, "libqt6concurrent6"):
+            raise ValueError("Debian 13 package is missing the Qt Concurrent runtime dependency")
         stdcxx = re.search(r"libstdc\+\+6\s*\(>=\s*(\d+)", normalized)
         if not stdcxx or int(stdcxx.group(1)) < 14:
             raise ValueError("Debian 13 package must require libstdc++6 >= 14")
@@ -177,7 +242,7 @@ def validate_target_dependencies(target: str, depends: str) -> None:
 
 
 def release_info(target: str, installed: str) -> dict[str, str]:
-    releases = json.loads(fetch(API_URL))
+    releases = json.loads(fetch(FEED_URL, limit=1024 * 1024))
     if not isinstance(releases, list):
         raise ValueError("Update server returned an unexpected release list")
     latest = choose_release(releases, target)
@@ -193,8 +258,15 @@ def expected_checksum(checksum_text: str, asset_name: str) -> str:
     return matches[0].lower()
 
 
-def verify_checksum(package_data: bytes, checksum_text: str, asset_name: str) -> None:
+def verify_checksum(
+    package_data: bytes,
+    checksum_text: str,
+    asset_name: str,
+    asset_digest: str | None = None,
+) -> None:
     expected = expected_checksum(checksum_text, asset_name)
+    if asset_digest is not None and expected != asset_digest.lower():
+        raise ValueError("Release SHA256SUMS does not match GitHub's asset digest")
     actual = hashlib.sha256(package_data).hexdigest()
     if actual != expected:
         raise ValueError("Downloaded package checksum does not match this release's SHA256SUMS")
@@ -221,13 +293,15 @@ def validate_package(package: Path, target: str, expected_version: str) -> None:
 
 
 def install_update(target: str, tag: str) -> int:
-    releases = json.loads(fetch(API_URL))
+    releases = json.loads(fetch(FEED_URL, limit=1024 * 1024))
     if not isinstance(releases, list):
         raise ValueError("Update server returned an unexpected release list")
     selected = choose_release(releases, target)
     if selected["tag"] != tag:
         raise ValueError("The selected release is no longer the newest supported release; check again")
-    checksums = fetch(selected["checksums_url"], limit=1024 * 1024).decode("utf-8", errors="strict")
+    checksums = fetch(
+        selected["checksums_url"], limit=1024 * 1024, accept="application/octet-stream"
+    ).decode("utf-8", errors="strict")
     expected_checksum(checksums, selected["asset"])
 
     cache_base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
@@ -238,8 +312,8 @@ def install_update(target: str, tag: str) -> int:
     os.chmod(cache_root, 0o700)
     with tempfile.TemporaryDirectory(prefix="verified-", dir=cache_root) as staging:
         package = Path(staging) / selected["asset"]
-        data = fetch(selected["asset_url"])
-        verify_checksum(data, checksums, selected["asset"])
+        data = fetch(selected["asset_url"], accept="application/octet-stream")
+        verify_checksum(data, checksums, selected["asset"], selected["asset_digest"])
         with package.open("xb") as output:
             output.write(data)
         os.chmod(package, 0o600)

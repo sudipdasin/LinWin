@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "file_manager_widget.h"
+#include "file_search.h"
 
 #include <QApplication>
 #include <QDir>
+#include <QCheckBox>
+#include <QFile>
 #include <QFileInfo>
 #include <QFileSystemModel>
 #include <QLineEdit>
@@ -41,11 +44,14 @@ int main(int argc, char **argv)
     auto *pinButton = widget.findChild<QPushButton *>(QStringLiteral("pinCurrentFolderButton"));
     auto *search = widget.findChild<QLineEdit *>(QStringLiteral("fileSearch"));
     auto *model = widget.findChild<QFileSystemModel *>(QStringLiteral("fileSystemModel"));
+    auto *homeSearch = widget.findChild<QCheckBox *>(QStringLiteral("searchHome"));
     bool passed = true;
     passed &= expect(places != nullptr && pinButton != nullptr,
                      "File Manager must expose the Quick access sidebar and pin button");
     passed &= expect(search != nullptr && model != nullptr,
                      "File Manager must expose the current-folder search and filesystem model");
+    passed &= expect(homeSearch != nullptr,
+                     "File Manager must expose a clearly scoped Home search option");
     if (!passed) return 1;
 
     const QString home = QFileInfo(QDir::homePath()).canonicalFilePath();
@@ -83,6 +89,37 @@ int main(int argc, char **argv)
     passed &= expect(model->rootPath() == folder, "Search should not change the active folder");
     search->clear();
     passed &= expect(model->nameFilters().isEmpty(), "Clearing search should restore all folder names");
+
+    QTemporaryDir searchRoot;
+    passed &= expect(searchRoot.isValid(), "Recursive search fixture must be writable");
+    const QString nested = QDir(searchRoot.path()).filePath(QStringLiteral("Documents/Reports"));
+    passed &= expect(QDir().mkpath(nested), "Recursive search fixture folders must be created");
+    const QString reportPath = QDir(nested).filePath(QStringLiteral("Annual Budget.txt"));
+    QFile report(reportPath);
+    passed &= expect(report.open(QIODevice::WriteOnly), "Recursive search fixture file must be created");
+    report.write("fixture");
+    report.close();
+    QFile hidden(QDir(searchRoot.path()).filePath(QStringLiteral(".private-budget.txt")));
+    passed &= expect(hidden.open(QIODevice::WriteOnly), "Hidden fixture file must be created");
+    hidden.write("fixture");
+    hidden.close();
+
+    const FileSearchResult nestedMatch = searchFilesRecursively(searchRoot.path(), "budget");
+    passed &= expect(nestedMatch.paths.contains(reportPath),
+                     "Home search must find case-insensitive matches in nested visible folders");
+    passed &= expect(!nestedMatch.paths.contains(hidden.fileName()),
+                     "Home search must not include hidden paths by default");
+
+    const FileSearchResult entryLimited = searchFilesRecursively(searchRoot.path(), "budget", nullptr, 1);
+    passed &= expect(entryLimited.limitReached && entryLimited.entriesScanned <= 1,
+                     "Recursive search must stop at its scanned-entry safety limit");
+    const FileSearchResult depthLimited = searchFilesRecursively(searchRoot.path(), "budget", nullptr, 20000, 500, 0);
+    passed &= expect(depthLimited.limitReached && depthLimited.paths.isEmpty(),
+                     "Recursive search must report when its depth limit excludes nested folders");
+    std::atomic_bool cancelSearch{true};
+    const FileSearchResult cancelled = searchFilesRecursively(searchRoot.path(), "budget", &cancelSearch);
+    passed &= expect(cancelled.cancelled && cancelled.entriesScanned == 0,
+                     "Recursive search must honor cancellation before scanning starts");
     settings.clear();
     return passed ? 0 : 1;
 }

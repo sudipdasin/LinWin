@@ -6,12 +6,14 @@
 #include "file_manager_widget.h"
 #include "system_profile.h"
 #include "settings_hub_widget.h"
+#include "snap_layout.h"
 #include "task_manager_widget.h"
 #include "text_scale.h"
 
 #include <QDateTime>
 #include <algorithm>
 #include <QCoreApplication>
+#include <QGuiApplication>
 #include <QKeySequence>
 #include <QProcess>
 #include <QRegularExpression>
@@ -27,6 +29,7 @@
 #include <QMenu>
 #include <QPushButton>
 #include <QResizeEvent>
+#include <QScreen>
 #include <QScrollArea>
 #include <QStackedWidget>
 #include <QStyle>
@@ -473,7 +476,9 @@ MainWindow::MainWindow(bool overlayMode, bool shellSessionMode, QWidget *parent)
         "#panelClock { color: #f3f6fb; font-size: 12px; font-weight: 600; min-width: 72px; }"
         "#startMenuPanel { background: #f3f6fc; border: 1px solid #d8e0ec; border-radius: 14px; }"
         "#startMenuPanel #pageTitle { font-size: 24px; }"
+        "#startMenuPanel #pinnedAppsHeading, #startMenuPanel #allAppsHeading { color: #344663; font-size: 14px; font-weight: 700; padding: 2px 4px; }"
         "#startMenuPanel #applicationSearch { background: #f8faff; border: 1px solid #cfd9e8; border-radius: 8px; padding: 10px 12px; }"
+        "#startMenuPanel #pinnedApplications, #startMenuPanel #applicationList { background: white; border: 1px solid #e0e6ef; border-radius: 8px; padding: 4px; }"
         "#startMenuPanel #primaryAction { background: #3568d4; color: white; border: 0; border-radius: 6px; padding: 8px 14px; font-weight: 600; }");
     applyTextScale(settingsHub_->textScalePercent());
 
@@ -565,7 +570,44 @@ void MainWindow::updateExternalWindows(const QString &output)
         if (button == nullptr) {
             button = new QPushButton(windowButtonsLayout_->parentWidget());
             button->setMaximumWidth(180);
+            button->setContextMenuPolicy(Qt::CustomContextMenu);
             connect(button, &QPushButton::clicked, this, [this, id]() { activateExternalWindow(id); });
+            connect(button, &QPushButton::customContextMenuRequested, this,
+                    [this, button, id](const QPoint &position) {
+                QMenu menu(button);
+                QMenu *snapMenu = menu.addMenu(tr("Snap window to"));
+                snapMenu->setObjectName(QStringLiteral("windowSnapMenu"));
+                if (wmctrlPath_.isEmpty()) {
+                    QAction *unavailable = snapMenu->addAction(tr("Requires X11 and wmctrl"));
+                    unavailable->setEnabled(false);
+                } else {
+                    const QList<QPair<QString, SnapLayout>> layouts = {
+                        {tr("Left half"), SnapLayout::LeftHalf},
+                        {tr("Right half"), SnapLayout::RightHalf},
+                        {tr("Top left"), SnapLayout::TopLeft},
+                        {tr("Top right"), SnapLayout::TopRight},
+                        {tr("Bottom left"), SnapLayout::BottomLeft},
+                        {tr("Bottom right"), SnapLayout::BottomRight},
+                    };
+                    for (const auto &entry : layouts) {
+                        QAction *action = snapMenu->addAction(entry.first);
+                        connect(action, &QAction::triggered, this, [this, id, layout = entry.second]() {
+                            QScreen *screen = QGuiApplication::primaryScreen();
+                            if (screen == nullptr) {
+                                QMessageBox::information(this, tr("Window layout unavailable"),
+                                                         tr("LinWin could not detect a usable screen."));
+                                return;
+                            }
+                            QString error;
+                            if (!snapWindowWithWmctrl(wmctrlPath_, id, layout,
+                                                      screen->availableGeometry(), &error)) {
+                                QMessageBox::information(this, tr("Window layout unavailable"), error);
+                            }
+                        });
+                    }
+                }
+                menu.exec(button->mapToGlobal(position));
+            });
             windowButtons_.insert(id, button);
             windowButtonsLayout_->addWidget(button);
         }

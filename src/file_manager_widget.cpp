@@ -2,10 +2,12 @@
 #include <gio/gio.h>
 
 #include "file_manager_widget.h"
+#include "file_search.h"
 
 #include <QApplication>
 #include <QAction>
 #include <QClipboard>
+#include <QCheckBox>
 #include <QDir>
 #include <QDesktopServices>
 #include <QDialog>
@@ -13,6 +15,7 @@
 #include <QFileIconProvider>
 #include <QFileInfo>
 #include <QFileSystemModel>
+#include <QFutureWatcher>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QItemSelectionModel>
@@ -32,9 +35,13 @@
 #include <QSplitter>
 #include <QStandardPaths>
 #include <QStorageInfo>
+#include <QStackedWidget>
 #include <QTreeView>
+#include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
+
+#include <QtConcurrent/QtConcurrentRun>
 
 namespace {
 constexpr auto kLinWinCutMime = "application/x-linwin-cut";
@@ -148,8 +155,12 @@ FileManagerWidget::FileManagerWidget(QWidget *parent)
     search_->setObjectName(QStringLiteral("fileSearch"));
     search_->setPlaceholderText(tr("Filter by file or folder name"));
     search_->setClearButtonEnabled(true);
+    searchHome_ = new QCheckBox(tr("Search Home and subfolders"), this);
+    searchHome_->setObjectName(QStringLiteral("searchHome"));
+    searchHome_->setToolTip(tr("Search visible names throughout your Home folder. Hidden files are skipped."));
     searchRow->addWidget(searchLabel);
     searchRow->addWidget(search_, 1);
+    searchRow->addWidget(searchHome_);
     layout->addLayout(searchRow);
 
     auto *actions = new QHBoxLayout;
@@ -215,8 +226,16 @@ FileManagerWidget::FileManagerWidget(QWidget *parent)
     places_->setMinimumWidth(145);
     places_->setUniformItemSizes(true);
     places_->setContextMenuPolicy(Qt::CustomContextMenu);
+    fileContent_ = new QStackedWidget(filePane);
+    fileContent_->setObjectName(QStringLiteral("fileContent"));
+    fileContent_->addWidget(view_);
+    searchResults_ = new QListWidget(fileContent_);
+    searchResults_->setObjectName(QStringLiteral("fileSearchResults"));
+    searchResults_->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    searchResults_->setUniformItemSizes(true);
+    fileContent_->addWidget(searchResults_);
     filePane->addWidget(places_);
-    filePane->addWidget(view_);
+    filePane->addWidget(fileContent_);
     filePane->setStretchFactor(1, 1);
     filePane->setSizes({180, 720});
     layout->addWidget(filePane, 1);
@@ -232,15 +251,11 @@ FileManagerWidget::FileManagerWidget(QWidget *parent)
     connect(homeButton, &QPushButton::clicked, this, [this]() { navigateTo(QDir::homePath()); });
     connect(goButton, &QPushButton::clicked, this, [this]() { navigateTo(location_->text()); });
     connect(location_, &QLineEdit::returnPressed, this, [this]() { navigateTo(location_->text()); });
-    connect(search_, &QLineEdit::textChanged, this, [this](const QString &query) {
-        const QString needle = query.trimmed();
-        model_->setNameFilters(needle.isEmpty()
-            ? QStringList()
-            : QStringList{QStringLiteral("*%1*").arg(needle)});
-        status_->setText(needle.isEmpty()
-            ? tr("Showing this folder.")
-            : tr("Filtering this folder for “%1”.").arg(needle));
-    });
+    searchDebounce_ = new QTimer(this);
+    searchDebounce_->setSingleShot(true);
+    connect(searchDebounce_, &QTimer::timeout, this, &FileManagerWidget::startHomeSearch);
+    connect(search_, &QLineEdit::textChanged, this, [this]() { updateSearchMode(); });
+    connect(searchHome_, &QCheckBox::toggled, this, [this]() { updateSearchMode(); });
     connect(newFolderButton, &QPushButton::clicked, this, &FileManagerWidget::createFolder);
     connect(renameButton, &QPushButton::clicked, this, &FileManagerWidget::renameSelected);
     connect(copyButton, &QPushButton::clicked, this, [this]() { copySelected(false); });
@@ -265,6 +280,19 @@ FileManagerWidget::FileManagerWidget(QWidget *parent)
             navigateTo(info.filePath());
         } else {
             QDesktopServices::openUrl(QUrl::fromLocalFile(info.filePath()));
+        }
+    });
+    connect(searchResults_, &QListWidget::itemActivated, this, [this](QListWidgetItem *item) {
+        const QString path = item->data(Qt::UserRole).toString();
+        const QFileInfo info(path);
+        if (!info.exists()) {
+            status_->setText(tr("This search result no longer exists."));
+        } else if (info.isDir()) {
+            searchHome_->setChecked(false);
+            search_->clear();
+            navigateTo(path);
+        } else {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(path));
         }
     });
 
@@ -294,9 +322,21 @@ FileManagerWidget::FileManagerWidget(QWidget *parent)
     updateSelectionStatus();
 }
 
+FileManagerWidget::~FileManagerWidget()
+{
+    cancelHomeSearch();
+}
+
 QStringList FileManagerWidget::selectedPaths() const
 {
     QStringList paths;
+    if (fileContent_ != nullptr && fileContent_->currentWidget() == searchResults_) {
+        for (const QListWidgetItem *item : searchResults_->selectedItems()) {
+            const QString path = item->data(Qt::UserRole).toString();
+            if (!path.isEmpty()) paths.push_back(path);
+        }
+        return paths;
+    }
     const QModelIndexList rows = view_->selectionModel()->selectedRows(0);
     for (const QModelIndex &row : rows) {
         paths.push_back(model_->filePath(row));
@@ -335,6 +375,92 @@ void FileManagerWidget::navigateTo(const QString &path, bool remember)
     backButton_->setEnabled(visitedPathIndex_ > 0);
     populatePlaces();
     updateSelectionStatus();
+}
+
+void FileManagerWidget::cancelHomeSearch()
+{
+    if (searchCancelled_ != nullptr) {
+        searchCancelled_->store(true, std::memory_order_relaxed);
+        searchCancelled_.reset();
+    }
+    ++searchGeneration_;
+}
+
+void FileManagerWidget::updateSearchMode()
+{
+    const QString needle = search_->text().trimmed();
+    if (searchHome_->isChecked()) {
+        model_->setNameFilters({});
+        if (needle.isEmpty()) {
+            searchDebounce_->stop();
+            cancelHomeSearch();
+            fileContent_->setCurrentWidget(view_);
+            status_->setText(tr("Enter a name to search Home and its visible subfolders."));
+            return;
+        }
+        cancelHomeSearch();
+        searchResults_->clear();
+        fileContent_->setCurrentWidget(searchResults_);
+        status_->setText(tr("Preparing a search of Home and its visible subfolders…"));
+        searchDebounce_->start(250);
+        return;
+    }
+
+    searchDebounce_->stop();
+    cancelHomeSearch();
+    fileContent_->setCurrentWidget(view_);
+    model_->setNameFilters(needle.isEmpty()
+        ? QStringList()
+        : QStringList{QStringLiteral("*%1*").arg(needle)});
+    status_->setText(needle.isEmpty()
+        ? tr("Showing this folder.")
+        : tr("Filtering this folder for “%1”.").arg(needle));
+}
+
+void FileManagerWidget::startHomeSearch()
+{
+    const QString needle = search_->text().trimmed();
+    if (!searchHome_->isChecked() || needle.isEmpty()) return;
+
+    cancelHomeSearch();
+    const quint64 generation = searchGeneration_;
+    auto cancellation = std::make_shared<std::atomic_bool>(false);
+    searchCancelled_ = cancellation;
+    status_->setText(tr("Searching Home for “%1”…").arg(needle));
+
+    auto *watcher = new QFutureWatcher<FileSearchResult>(this);
+    connect(watcher, &QFutureWatcher<FileSearchResult>::finished, this,
+            [this, watcher, generation, needle]() {
+                const FileSearchResult result = watcher->result();
+                watcher->deleteLater();
+                if (generation != searchGeneration_ || result.cancelled) return;
+                showHomeSearchResults(needle, result.paths, result.entriesScanned,
+                                      result.limitReached);
+            });
+    watcher->setFuture(QtConcurrent::run([needle, cancellation]() {
+        return searchFilesRecursively(QDir::homePath(), needle, cancellation.get());
+    }));
+}
+
+void FileManagerWidget::showHomeSearchResults(const QString &query, const QStringList &paths,
+                                             qsizetype entriesScanned, bool limitReached)
+{
+    searchResults_->clear();
+    for (const QString &path : paths) {
+        const QFileInfo info(path);
+        auto *item = new QListWidgetItem(
+            tr("%1    %2").arg(info.fileName(), QDir::toNativeSeparators(info.absolutePath())),
+            searchResults_);
+        item->setData(Qt::UserRole, info.absoluteFilePath());
+        item->setToolTip(QDir::toNativeSeparators(info.absoluteFilePath()));
+        item->setIcon(QFileIconProvider().icon(info));
+    }
+    QString summary = tr("Found %1 item(s) for “%2”; searched %3 entries under Home.")
+                          .arg(paths.size()).arg(query).arg(entriesScanned);
+    if (limitReached) {
+        summary += tr(" Search stopped at its safety limit; narrow your search to see more.");
+    }
+    status_->setText(summary);
 }
 
 void FileManagerWidget::populatePlaces()
